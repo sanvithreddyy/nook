@@ -30,6 +30,7 @@ final class NotchCoordinator {
     private let volume = VolumeService()
     private let hotKeys = HotKeys.shared
     private let brightness = BrightnessService()
+    private let externalBrightness = ExternalBrightness()
     private let keys = MediaKeyTap()
     private let fileDrags = FileDragWatcher()
 
@@ -113,7 +114,7 @@ final class NotchCoordinator {
             switch key {
             case .volumeUp, .volumeDown: return Prefs.bool(Prefs.volumeHUD) && self.volume.canSetVolume
             case .mute: return Prefs.bool(Prefs.volumeHUD) && self.volume.canMute
-            case .brightnessUp, .brightnessDown: return Prefs.bool(Prefs.brightnessHUD) && self.brightness.isAvailable
+            case .brightnessUp, .brightnessDown: return Prefs.bool(Prefs.brightnessHUD) && self.brightnessTarget != nil
             }
         }
         keys.onKey = { [weak self] key, fine in self?.mediaKey(key, fine: fine) }
@@ -487,7 +488,12 @@ final class NotchCoordinator {
             Task { @MainActor in
                 self?.buildWindow()
                 self?.updateFullscreen()
+                self?.externalBrightness.update(enabled: Prefs.bool(Prefs.brightnessHUD), again: true)
             }
+        })
+        // A monitor may have been switched off or changed input while the Mac slept.
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.externalBrightness.update(enabled: Prefs.bool(Prefs.brightnessHUD), again: true) }
         })
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
@@ -555,6 +561,7 @@ final class NotchCoordinator {
         } else {
             keys.stop()
         }
+        externalBrightness.update(enabled: Prefs.bool(Prefs.brightnessHUD))
         let style = HUDStyle.current
         everyIsland { if $0.hudStyle != style { $0.hudStyle = style } }
         let openTo = OpenTo.current
@@ -1101,27 +1108,56 @@ final class NotchCoordinator {
             let up = key == .volumeUp
             let before = volume.volume
             let result = volume.step(up: up, fine: fine)
-            bumpIfAtEnd(kind: "volume", before: before, after: result.level, up: up)
+            bumpIfAtEnd(kind: "volume", before: before, after: result.level, up: up, on: islands.map(\.model))
             everyIsland { $0.post(.volume(level: result.level, muted: result.muted, output: volume.headphones), for: .seconds(Prefs.double(Prefs.hudDuration))) }
         case .mute:
             let result = volume.toggleMute()
             everyIsland { $0.post(.volume(level: result.level, muted: result.muted, output: volume.headphones), for: .seconds(Prefs.double(Prefs.hudDuration))) }
         case .brightnessUp, .brightnessDown:
             let up = key == .brightnessUp
-            let before = brightness.level
-            let level = brightness.step(up: up, fine: fine)
-            bumpIfAtEnd(kind: "brightness", before: before, after: level, up: up)
-            everyIsland { $0.post(.brightness(level: level), for: .seconds(Prefs.double(Prefs.hudDuration))) }
+            let before: Float, level: Float, island: NotchModel
+            switch brightnessTarget {
+            case .external(let display):
+                guard let current = externalBrightness.level(display),
+                      let stepped = externalBrightness.step(display, up: up, fine: fine) else { return }
+                before = current
+                level = stepped
+                island = self.island(on: display)
+            case .builtIn:
+                before = brightness.level
+                level = brightness.step(up: up, fine: fine)
+                island = self.island(on: NSScreen.screens.first(where: \.isBuiltIn)?.displayID)
+            case nil:
+                return
+            }
+            bumpIfAtEnd(kind: "brightness", before: before, after: level, up: up, on: [island])
+            island.post(.brightness(level: level), for: .seconds(Prefs.double(Prefs.hudDuration)))
         }
+    }
+
+    /// Where a brightness key goes now; see `BrightnessTarget`.
+    private var brightnessTarget: BrightnessTarget? {
+        let pointer = NSEvent.mouseLocation
+        // A pointer pushed against a screen's top edge, as at the notch, sits on the frame's edge.
+        let screen = NSScreen.screens.first { $0.frame.contains(pointer) }
+            ?? NSScreen.screens.first { $0.frame.insetBy(dx: -1, dy: -1).contains(pointer) }
+        return BrightnessTarget.choose(underPointer: screen?.displayID, canSet: externalBrightness.canSet,
+                                       builtInAvailable: brightness.isAvailable)
+    }
+
+    /// The island on a display, or the chosen display's island when that display has none of its own.
+    /// A display's brightness shows there alone: another screen's island would show a level not its own.
+    private func island(on display: CGDirectDisplayID?) -> NotchModel {
+        others.first { $0.window.screen.displayID == display }?.model ?? model
     }
 
     /// Pressing on at the top or bottom stretches the bar that's already showing, instead of nothing.
     /// Only that HUD's own bar (brightness showing doesn't stretch for a volume press), and with a
     /// little slack, since a display can read back a hair off 1.
-    private func bumpIfAtEnd(kind: String, before: Float, after: Float, up: Bool) {
+    private func bumpIfAtEnd(kind: String, before: Float, after: Float, up: Bool, on islands: [NotchModel]) {
         let end: Float = up ? 1 : 0
         guard abs(after - before) < 0.001, abs(after - end) < 0.001 else { return }
-        everyIsland { if $0.notification?.kind == kind { $0.bumpHUD(up: up) } }
+        for island in islands where island.notification?.kind == kind { island.bumpHUD(up: up) }
     }
 }
 

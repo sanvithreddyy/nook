@@ -15,7 +15,7 @@ struct HUDPane: View {
         SettingsPage(title: "Volume & Brightness", area: Prefs.hudsArea, preview: "Shows the volume on the notch, at its real level, while you change things here.") {
             SettingsSection {
                 SettingsToggle("Replace the volume HUD", isOn: $volumeHUD)
-                SettingsToggle("Replace the brightness HUD", description: "Option-Shift with a key moves in quarter steps.", isOn: $brightnessHUD)
+                SettingsToggle("Replace the brightness HUD", description: "Changes the display under the pointer, external ones too when they allow it. Option-Shift with a key moves in quarter steps.", isOn: $brightnessHUD)
                 if (volumeHUD || brightnessHUD) && !trusted {
                     SettingsRow("Accessibility access",
                                 description: "Nook needs Accessibility access to handle the volume and brightness keys. It only reads those keys.") {
