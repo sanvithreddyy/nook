@@ -33,13 +33,33 @@ final class BrightnessService {
         return value
     }
 
-    /// Steps like the system: 1/16 per press, 1/64 with Option-Shift. Returns the new level.
+    /// One press. Returns the new level.
     func step(up: Bool, fine: Bool) -> Float {
         guard let setBrightness, let display = builtInDisplay else { return level }
-        let unit: Float = fine ? 1 / 64 : 1 / 16
-        let snapped = (level / unit).rounded() * unit
-        let next = min(max(snapped + (up ? unit : -unit), 0), 1)
+        let next = BrightnessStep.next(from: level, up: up, fine: fine)
         _ = setBrightness(display, next)
         return next
+    }
+}
+
+/// A brightness key press on any display, as the system steps the built-in one: from the level snapped
+/// to the grid, 1/16 per press, 1/64 with Option-Shift.
+nonisolated enum BrightnessStep {
+    static func next(from level: Float, up: Bool, fine: Bool) -> Float {
+        let unit: Float = fine ? 1 / 64 : 1 / 16
+        let snapped = (level / unit).rounded() * unit
+        return min(max(snapped + (up ? unit : -unit), 0), 1)
+    }
+}
+
+/// The display a brightness key changes: the one under the pointer when Nook can set it, otherwise the
+/// built-in one, as macOS does. Nil leaves the key to macOS.
+enum BrightnessTarget: Equatable {
+    case builtIn
+    case external(CGDirectDisplayID)
+
+    static func choose(underPointer display: CGDirectDisplayID?, canSet: (CGDirectDisplayID) -> Bool, builtInAvailable: Bool) -> BrightnessTarget? {
+        if let display, canSet(display) { return .external(display) }
+        return builtInAvailable ? .builtIn : nil
     }
 }
